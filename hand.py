@@ -99,6 +99,20 @@ def is_finger_up(landmarks, tip_idx: int, pip_idx: int) -> bool:
     return landmarks[tip_idx].y < landmarks[pip_idx].y
 
 
+def render_whiteboard(
+    canvas: np.ndarray,
+    cursor_points: list[Tuple[int, int]],
+    pen_color: Tuple[int, int, int],
+    pen_thickness: int,
+) -> np.ndarray:
+    board = np.full_like(canvas, 255)
+    canvas_mask = np.any(canvas != 0, axis=2)
+    board[canvas_mask] = canvas[canvas_mask]
+    for point in cursor_points:
+        cv2.circle(board, point, pen_thickness + 2, pen_color, -1)
+    return board
+
+
 def draw_hand_landmarks(
     frame: np.ndarray,
     hand_landmarks,
@@ -139,6 +153,7 @@ def draw_hud(
     brush_on: bool,
     color_key: str,
     thickness: int,
+    whiteboard_mode: bool,
 ) -> None:
     height = frame.shape[0]
     cv2.putText(
@@ -164,6 +179,11 @@ def draw_hud(
             frame, f"Thickness: {thickness}", (10, 150),
             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
         )
+        if whiteboard_mode:
+            cv2.putText(
+                frame, "WHITEBOARD: ON", (10, 180),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2,
+            )
         cv2.putText(
             frame, "Index up = draw | Middle up = lift", (10, height - 20),
             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1,
@@ -171,10 +191,10 @@ def draw_hud(
 
     cv2.putText(
         frame,
-        "m=mode p=brush r/g/b/w/k=color c=clear +/-=size l=landmarks s=save q=quit",
+        "m=mode p=brush r/g/b/v/k=color w=board (paint) c=clear +/-=size l=landmarks s=save q=quit",
         (10, height - 5),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.45,
+        0.4,
         (180, 180, 180),
         1,
     )
@@ -184,7 +204,8 @@ def print_controls() -> None:
     print("Controls:")
     print("  m = toggle mode (DETECT / PAINT)")
     print("  p = toggle brush on/off (PAINT mode)")
-    print("  r/g/b/w = color, k = eraser, c = clear, +/- = thickness")
+    print("  r/g/b/v = color (v = white), k = eraser, c = clear, +/- = thickness")
+    print("  w = toggle whiteboard (PAINT mode)")
     print("  l = toggle landmarks, s = save painting, q = quit")
 
 
@@ -209,10 +230,14 @@ def main() -> int:
     show_landmarks = True
     mode = "detect"
     brush_on = True
+    whiteboard_mode = False
 
     print_controls()
-
     try:
+        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+        cv2.setWindowProperty(
+            WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN
+        )
         while True:
             ok, frame = cap.read()
             if not ok:
@@ -237,13 +262,14 @@ def main() -> int:
             result = landmarker.detect_for_video(mp_image, ts_ms)
             pen_color = COLORS[pen_color_key]
             active_hands = set()
+            cursor_points = []
 
             if result and result.hand_landmarks:
                 for lms, handed in zip(result.hand_landmarks, result.handedness):
                     raw_label = handed[0].category_name if handed else "Hand"
                     label = swap_handedness_label(raw_label)
 
-                    if show_landmarks:
+                    if show_landmarks and not whiteboard_mode:
                         draw_hand_landmarks(frame, lms, handed, width, height)
 
                     if mode == "paint" and brush_on:
@@ -258,13 +284,19 @@ def main() -> int:
                             if prev_point is not None:
                                 cv2.line(canvas, prev_point, point, pen_color, pen_thickness)
                             prev_points[label] = point
-                            cv2.circle(frame, point, pen_thickness + 2, pen_color, -1)
+                            cursor_points.append(point)
+                            if not whiteboard_mode:
+                                cv2.circle(frame, point, pen_thickness + 2, pen_color, -1)
 
             for label in list(prev_points):
                 if label not in active_hands:
                     del prev_points[label]
 
-            if mode == "paint":
+            if mode == "paint" and whiteboard_mode:
+                display_frame = render_whiteboard(
+                    canvas, cursor_points, pen_color, pen_thickness
+                )
+            elif mode == "paint":
                 display_frame = cv2.addWeighted(
                     frame, FRAME_BLEND_ALPHA, canvas, CANVAS_BLEND_ALPHA, 0
                 )
@@ -276,7 +308,10 @@ def main() -> int:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt)
             prev_time = now
 
-            draw_hud(display_frame, fps, mode, brush_on, pen_color_key, pen_thickness)
+            draw_hud(
+                display_frame, fps, mode, brush_on, pen_color_key,
+                pen_thickness, whiteboard_mode,
+            )
             cv2.imshow(WINDOW_NAME, display_frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -287,8 +322,13 @@ def main() -> int:
                 break
             elif key == ord("m"):
                 mode = "paint" if mode == "detect" else "detect"
+                whiteboard_mode = False
                 prev_points.clear()
                 print(f"Mode -> {mode.upper()}")
+            elif key == ord("w") and mode == "paint":
+                whiteboard_mode = not whiteboard_mode
+                prev_points.clear()
+                print(f"Whiteboard -> {'ON' if whiteboard_mode else 'OFF'}")
             elif key == ord("p"):
                 brush_on = not brush_on
                 prev_points.clear()
@@ -308,6 +348,8 @@ def main() -> int:
                 pen_thickness = min(MAX_THICKNESS, pen_thickness + 1)
             elif key == ord("-"):
                 pen_thickness = max(MIN_THICKNESS, pen_thickness - 1)
+            elif key == ord("v"):
+                pen_color_key = "w"
             elif chr(key) in COLORS:
                 pen_color_key = chr(key)
     finally:
