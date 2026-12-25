@@ -1,0 +1,22 @@
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE / editor configuration
+.codeartsdoer/
+.vscode/
+.idea/
+
+# Downloaded model & generated outputs
+hand_landmarker.task
+painting.png
+
+# OS generated files
+.DS_Store
+Thumbs.db
